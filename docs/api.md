@@ -15,8 +15,8 @@ Base URL: `https://hw.emptydust.com/pocket`
 
 ## 接收流程
 
-1. 每 2 秒请求 `GET /api/room/{code}/latest?meta=1`。返回 `image` 元数据（mime、size、at、hostedStatus、hostedUrl、hostedError）或 `image:null`，不含图片 data。
-2. 保存响应的 `ETag`，后续元数据请求带 `If-None-Match`。无变化返回 `304`，响应体为空。图片、归档状态或图片过期发生变化时返回 `200` 和新的 ETag。
+1. 首先建立 `GET /api/room/{code}/events` SSE 连接，收到 `event: image` 后立即检查元数据。SSE 断开或事件可能丢失时，以条件元数据请求作为兜底：连接正常时约每 10 秒检查一次，连接不可用时按退避策略重试。
+2. 元数据请求为 `GET /api/room/{code}/latest?meta=1`，返回 `image` 元数据（mime、size、at、hostedStatus、hostedUrl、hostedError）或 `image:null`，不含图片 data。保存响应的 `ETag`，后续请求带 `If-None-Match`；无变化返回 `304`，响应体为空。
 3. 仅当 `at` 大于已成功写入剪贴板的图片时间戳时，调用 `GET /api/room/{code}/latest` 下载完整数据。图片对象额外包含 Base64 `data`。解码或复制失败时不要更新接收游标或元数据 ETag，应重试。
 4. 同一张图片的归档状态更新只更新界面，不重复下载或覆盖剪贴板。
 

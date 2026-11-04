@@ -43,12 +43,12 @@ var failures = 0
 func check(_ condition: @autoclosure () -> Bool, _ message: String) {
     if !condition() { failures += 1; print("FAIL: \(message)") }
 }
-func client(_ handler: @escaping (URLRequest) -> StubProtocol.Reply) -> RelayClient {
+func client(_ handler: @escaping (URLRequest) -> StubProtocol.Reply, eventsEnabled: Bool = false) -> RelayClient {
     let host = "test-" + UUID().uuidString.lowercased() + ".invalid"
     StubProtocol.lock.lock(); StubProtocol.requests = []; StubProtocol.currentHost = host; StubProtocol.handlers[host] = handler; StubProtocol.lock.unlock()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubProtocol.self]
-    return RelayClient(origin: "https://" + host, configuration: config, interval: 0.02)
+    return RelayClient(origin: "https://" + host, configuration: config, interval: 0.02, eventsEnabled: eventsEnabled, fallbackInterval: 0.06)
 }
 let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 context.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.4, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
@@ -81,6 +81,55 @@ do {
     let count = StubProtocol.snapshot().count; spin(0.06)
     check(StubProtocol.snapshot().count == count, "stop cancels polling")
     print("PASS: download once, conditional metadata, clipboard PNG, stop")
+}
+
+do {
+    var events = 0
+    var metadataRequests = 0
+    var fullDownloads = 0
+    let eventBody = "event: image\ndata: \(String(data: json(metadata), encoding: .utf8)!)\n\n".data(using: .utf8)!
+    let receiver = client({ request in
+        if request.httpMethod == "POST" { return .init(status: 201, body: json(["code": "123456"])) }
+        if request.url!.path.hasSuffix("/events") {
+            events += 1
+            return .init(status: 200, body: eventBody)
+        }
+        if request.url!.query == "meta=1" {
+            metadataRequests += 1
+            return .init(status: 200, headers: ["ETag": "v1"], body: json(["image": metadata]))
+        }
+        fullDownloads += 1
+        return .init(status: 200, body: json(["image": payload]))
+    }, eventsEnabled: true)
+    var copies = 0
+    receiver.onImage = { _, _ in copies += 1; return true }
+    receiver.start()
+    check(until { copies == 1 }, "SSE image event triggers immediate image fetch")
+    receiver.stop()
+    check(events >= 1, "SSE connection is established")
+    check(metadataRequests >= 1 && fullDownloads == 1, "SSE event still validates metadata before one full download")
+    print("PASS: SSE event delivery")
+}
+
+do {
+    var events = 0
+    let receiver = client({ request in
+        if request.httpMethod == "POST" { return .init(status: 201, body: json(["code": "123456"])) }
+        if request.url!.path.hasSuffix("/events") {
+            events += 1
+            return .init(status: 503)
+        }
+        if request.url!.query == "meta=1" { return .init(status: 200, headers: ["ETag": "v1"], body: json(["image": metadata])) }
+        return .init(status: 200, body: json(["image": payload]))
+    }, eventsEnabled: true)
+    var copies = 0
+    receiver.onImage = { _, _ in copies += 1; return true }
+    receiver.start()
+    check(until { copies == 1 }, "metadata polling remains a fallback when SSE is unavailable")
+    receiver.stop()
+    check(events >= 1, "SSE failure is attempted before fallback")
+    check(copies == 1, "fallback downloads and copies once")
+    print("PASS: SSE fallback polling")
 }
 
 do {

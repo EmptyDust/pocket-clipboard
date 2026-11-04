@@ -14,6 +14,98 @@ struct RelayImage: Decodable {
 private struct SessionResponse: Decodable { let code: String }
 private struct LatestResponse: Decodable { let image: RelayImage? }
 
+private final class SSEParser {
+    private var buffer = Data()
+
+    func append(_ data: Data) -> [RelayImage] {
+        buffer.append(data)
+        var images: [RelayImage] = []
+        let separator = Data([0x0a, 0x0a])
+        while let range = buffer.range(of: separator) {
+            let eventData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+            guard let text = String(data: eventData, encoding: .utf8) else { continue }
+
+            var event = ""
+            var dataLines: [String] = []
+            for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                let line = rawLine.hasSuffix("\r") ? rawLine.dropLast() : rawLine[...]
+                if line.hasPrefix("event:") {
+                    event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                } else if line.hasPrefix("data:") {
+                    var value = String(line.dropFirst(5))
+                    if value.first == " " { value.removeFirst() }
+                    dataLines.append(value)
+                }
+            }
+            guard event == "image", let payload = dataLines.joined(separator: "\n").data(using: .utf8),
+                  let image = try? JSONDecoder().decode(RelayImage.self, from: payload) else { continue }
+            images.append(image)
+        }
+        return images
+    }
+}
+
+private final class SSEConnection: NSObject, URLSessionDataDelegate {
+    private let onReady: () -> Void
+    private let onImage: (RelayImage) -> Void
+    private let onEnd: () -> Void
+    private var session: URLSession!
+    private var task: URLSessionDataTask?
+    private var ended = false
+    private let parser = SSEParser()
+
+    init(url: URL, protocolClasses: [AnyClass]?, onReady: @escaping () -> Void, onImage: @escaping (RelayImage) -> Void, onEnd: @escaping () -> Void) {
+        self.onReady = onReady
+        self.onImage = onImage
+        self.onEnd = onEnd
+        super.init()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 0
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.protocolClasses = protocolClasses
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: OperationQueue())
+        task = session.dataTask(with: url)
+    }
+
+    func start() {
+        task?.resume()
+    }
+
+    func cancel() {
+        guard !ended else { return }
+        ended = true
+        task?.cancel()
+        session.invalidateAndCancel()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            completionHandler(.cancel)
+            finish()
+            return
+        }
+        onReady()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        for image in parser.append(data) { onImage(image) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish()
+    }
+
+    private func finish() {
+        guard !ended else { return }
+        ended = true
+        onEnd()
+    }
+}
+
 // State and callbacks belong to the main thread; JSON/image decoding runs on URLSession's queue.
 final class RelayClient {
     var onSession: ((String) -> Void)?
@@ -22,9 +114,18 @@ final class RelayClient {
     var onImage: ((RelayImage, Data) -> Bool)?
     private let origin: String
     private let session: URLSession
+    private let eventProtocolClasses: [AnyClass]?
     private let interval: TimeInterval
+    private let fallbackInterval: TimeInterval
+    private let eventsEnabled: Bool
     private var task: URLSessionDataTask?
     private var timer: Timer?
+    private var sseReconnectTimer: Timer?
+    private var sseConnection: SSEConnection?
+    private var sseConnectionID: UUID?
+    private var sseConnected = false
+    private var sseFailures = 0
+    private var eventPending = false
     private var generation = UUID()
     private var code = ""
     private var etag: String?
@@ -32,9 +133,12 @@ final class RelayClient {
     private var failures = 0
     private(set) var nextDelay: TimeInterval = 0
 
-    init(origin: String, configuration: URLSessionConfiguration = .ephemeral, interval: TimeInterval = 2) {
+    init(origin: String, configuration: URLSessionConfiguration = .ephemeral, interval: TimeInterval = 2, eventsEnabled: Bool = true, fallbackInterval: TimeInterval = 10) {
         self.origin = origin
         self.interval = interval
+        self.eventsEnabled = eventsEnabled
+        self.fallbackInterval = fallbackInterval
+        self.eventProtocolClasses = configuration.protocolClasses
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -42,11 +146,14 @@ final class RelayClient {
         session = URLSession(configuration: configuration)
     }
 
-    deinit { timer?.invalidate(); task?.cancel(); session.invalidateAndCancel() }
+    deinit { stop(); session.invalidateAndCancel() }
 
     func stop() {
         generation = UUID()
         timer?.invalidate(); timer = nil
+        sseReconnectTimer?.invalidate(); sseReconnectTimer = nil
+        sseConnection?.cancel(); sseConnection = nil; sseConnectionID = nil
+        sseConnected = false; sseFailures = 0; eventPending = false
         task?.cancel(); task = nil
     }
 
@@ -72,6 +179,15 @@ final class RelayClient {
         schedule(min(30, interval * pow(2, Double(failures - 1))))
     }
 
+    private func scheduleAfterWork() {
+        if eventPending {
+            eventPending = false
+            poll()
+        } else {
+            schedule(sseConnected ? fallbackInterval : interval)
+        }
+    }
+
     private func recovered() {
         if failures > 0 { onStatus?(lastImageAt > 0 ? "连接已恢复，等待新图片" : "等待手机发送") }
         failures = 0
@@ -91,6 +207,7 @@ final class RelayClient {
                 self.code = result.code; self.failures = 0
                 self.onSession?(result.code)
                 self.onStatus?("等待手机发送")
+                self.connectEvents()
                 self.poll()
             }
         }
@@ -99,6 +216,8 @@ final class RelayClient {
 
     private func poll() {
         guard task == nil, !code.isEmpty else { return }
+        eventPending = false
+        timer?.invalidate(); timer = nil
         let expected = generation
         var request = URLRequest(url: URL(string: "\(origin)/api/room/\(code)/latest?meta=1")!)
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -112,14 +231,14 @@ final class RelayClient {
                 guard error == nil else { self.retry(); return }
                 if http?.statusCode == 304 {
                     self.recovered()
-                    self.schedule(self.interval)
+                    self.scheduleAfterWork()
                     return
                 }
                 guard http?.statusCode == 200, let decoded else { self.retry(); return }
                 let newTag = http?.value(forHTTPHeaderField: "ETag")
-                guard let image = decoded.image else { self.recovered(); self.etag = newTag; self.schedule(self.interval); return }
+                guard let image = decoded.image else { self.recovered(); self.etag = newTag; self.scheduleAfterWork(); return }
                 if image.at > self.lastImageAt { self.download(expected: expected, newTag: newTag) }
-                else { self.recovered(); self.etag = newTag; self.onMetadata?(image); self.schedule(self.interval) }
+                else { self.recovered(); self.etag = newTag; self.onMetadata?(image); self.scheduleAfterWork() }
             }
         }
         task?.resume()
@@ -144,10 +263,64 @@ final class RelayClient {
                 self.lastImageAt = image.at
                 self.etag = newTag
                 self.failures = 0
-                self.schedule(self.interval)
+                self.scheduleAfterWork()
             }
         }
         task?.resume()
+    }
+
+    private func connectEvents() {
+        guard eventsEnabled, !code.isEmpty, sseConnection == nil else { return }
+        let expected = generation
+        let expectedCode = code
+        let connectionID = UUID()
+        sseConnectionID = connectionID
+        let url = URL(string: "\(origin)/api/room/\(code)/events")!
+        let connection = SSEConnection(url: url, protocolClasses: eventProtocolClasses, onReady: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.generation == expected, self.code == expectedCode, self.sseConnectionID == connectionID else { return }
+                self.sseConnected = true
+                self.sseFailures = 0
+                self.sseReconnectTimer?.invalidate(); self.sseReconnectTimer = nil
+                self.recovered()
+                if self.task == nil { self.schedule(self.fallbackInterval) }
+            }
+        }, onImage: { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.generation == expected, self.code == expectedCode, self.sseConnectionID == connectionID else { return }
+                self.eventPending = true
+                if self.task == nil {
+                    self.eventPending = false
+                    self.poll()
+                }
+            }
+        }, onEnd: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.generation == expected, self.code == expectedCode, self.sseConnectionID == connectionID else { return }
+                self.sseConnection = nil
+                self.sseConnectionID = nil
+                self.sseConnected = false
+                self.scheduleSSEReconnect()
+                self.eventPending = true
+                if self.task == nil {
+                    self.eventPending = false
+                    self.poll()
+                }
+            }
+        })
+        sseConnection = connection
+        connection.start()
+    }
+
+    private func scheduleSSEReconnect() {
+        guard eventsEnabled, !code.isEmpty else { return }
+        sseFailures = min(sseFailures + 1, 5)
+        let delay = min(30, interval * pow(2, Double(sseFailures - 1)))
+        sseReconnectTimer?.invalidate()
+        sseReconnectTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, !self.code.isEmpty, self.sseConnection == nil else { return }
+            self.connectEvents()
+        }
     }
 
     private static func clipboardPNG(_ data: Data) -> Data? {
