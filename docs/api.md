@@ -1,4 +1,4 @@
-# Pocket Clipboard API (1.0.4)
+# Pocket Clipboard API (1.0.7)
 
 Base URL: `https://pocket.emptydust.com`
 
