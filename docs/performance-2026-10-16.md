@@ -33,5 +33,5 @@ P1 表示本次优先处理的流量/内存风险；P2 为请求生命周期、�
 - macOS 优化构建与临时签名校验通过；本机安装位置 `~/Applications/Pocket Clipboard.app`，版本 1.0.4 / build 5；两个本地构建目录也已同步。
 - Android assembleDebug 与 APK 签名检查通过，版本 1.0.4 / versionCode 5。当前没有连接 Android 设备，未验证真机相机行为、后台切换及实际内存峰值；手机需自行安装新版 APK。
 - 线上 `pocket-clipboard.service` 正常运行；HTTP/HTTPS 和本机 Caddy 路由探测通过；浏览器核对版本、API 304 与页面资源，新页面无控制台错误。安装包与源码包已在现有下载站更新，公网下载 SHA256 已核对。
-- 下载页：https://hw.emptydust.com/pocket/ 。详细 API 与配额见下载页接口文档。
+- 下载页：https://pocket.emptydust.com/ 。详细 API 与配额见下载页接口文档。
 - 本地可审阅源码：本仓库。该目录的源码与测试已同步。

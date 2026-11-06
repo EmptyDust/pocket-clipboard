@@ -45,7 +45,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    private static final String API_BASE = "https://hw.emptydust.com/pocket";
+    private static final String API_BASE = "https://pocket.emptydust.com";
     private static final int CAMERA_REQUEST = 42;
     private static final int GALLERY_REQUEST = 43;
     private static final int GALLERY_PERMISSION_REQUEST = 44;

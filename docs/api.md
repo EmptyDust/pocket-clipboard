@@ -1,6 +1,6 @@
 # Pocket Clipboard API (1.0.4)
 
-Base URL: `https://hw.emptydust.com/pocket`
+Base URL: `https://pocket.emptydust.com`
 
 ## 创建房间
 

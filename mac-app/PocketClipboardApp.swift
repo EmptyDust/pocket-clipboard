@@ -2,7 +2,7 @@ import Cocoa
 import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let origin = "https://hw.emptydust.com/pocket"
+    let origin = "https://pocket.emptydust.com"
     var code = ""
     var currentStatus = "正在创建配对码…"
     var latestHostedUrl: String?
