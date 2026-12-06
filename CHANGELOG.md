@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.9 - 2026-12-06
+
+- Android: Add a dedicated settings page for server URL, encrypted 7bu Token, photo retention, and appearance. Keep the pairing code, camera, and gallery actions on the home screen.
+- Android: Add Day, Night, and Follow system modes, with the system mode as the default. Preserve existing saved configuration and camera destinations across activity recreation.
+- Android: Use the system document picker for gallery images without extra photo-read permissions. Keep legacy storage access limited to Android 9 and earlier for camera output.
+- Add Android regression coverage for API 26, 28, and 35, plus native layout previews. Rewrite the project README with theme previews, setup guidance, architecture, and build instructions.
+- Align release components and documentation at 1.0.9.
+
 ## 1.0.8 - 2026-12-06
 
 - Android and macOS: Add a locally saved relay server URL with HTTP/HTTPS validation and trailing-slash cleanup. Android uploads use the configured URL; saving the macOS setting cancels the old connection and creates a new pairing session.

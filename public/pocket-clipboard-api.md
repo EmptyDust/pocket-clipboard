@@ -1,8 +1,8 @@
-# Pocket Clipboard API (1.0.8)
+# Pocket Clipboard API (1.0.9)
 
 Base URL: `https://pocket.emptydust.com`
 
-Android 的主界面和 macOS 应用菜单都支持配置自定义 Base URL。客户端会去掉末尾斜杠，并将其用于下面所有 `/api/...` 请求；地址必须使用 `http://` 或 `https://`，生产环境建议使用 HTTPS。
+Android 的设置页和 macOS 应用菜单都支持配置自定义 Base URL。客户端会去掉末尾斜杠，并将其用于下面所有 `/api/...` 请求；地址必须使用 `http://` 或 `https://`，生产环境建议使用 HTTPS。
 
 ## 创建房间
 
