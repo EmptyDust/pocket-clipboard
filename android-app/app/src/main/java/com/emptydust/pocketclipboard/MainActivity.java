@@ -16,6 +16,7 @@ import android.os.Build;
 import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.content.SharedPreferences;
@@ -45,11 +46,13 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    private static final String API_BASE = "https://pocket.emptydust.com";
+    private static final String DEFAULT_API_BASE = "https://pocket.emptydust.com";
+    private static final String SERVER_URL_KEY = "server_url";
     private static final int CAMERA_REQUEST = 42;
     private static final int GALLERY_REQUEST = 43;
     private static final int GALLERY_PERMISSION_REQUEST = 44;
     private EditText codeInput;
+    private EditText serverUrlInput;
     private EditText tokenInput;
     private Switch saveLocalSwitch;
     private TextView status;
@@ -92,6 +95,10 @@ public class MainActivity extends Activity {
         codeInput.setOnFocusChangeListener((view, focused) -> { if (!focused) saveCode(); });
         LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(-1, dp(58)); codeParams.topMargin = dp(30); root.addView(codeInput, codeParams);
 
+        TextView serverLabel = text("服务器 URL", 13, 0xff737a75); LinearLayout.LayoutParams serverLabelParams = new LinearLayout.LayoutParams(-1, -2); serverLabelParams.topMargin = dp(8); root.addView(serverLabel, serverLabelParams);
+        serverUrlInput = new EditText(this); serverUrlInput.setHint("例如 https://pocket.emptydust.com"); serverUrlInput.setSingleLine(); serverUrlInput.setTextSize(14); serverUrlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI); serverUrlInput.setText(loadServerUrl()); serverUrlInput.setSelectAllOnFocus(true); serverUrlInput.setOnFocusChangeListener((view, focused) -> { if (!focused) saveServerUrl(); });
+        LinearLayout.LayoutParams serverParams = new LinearLayout.LayoutParams(-1, dp(48)); serverParams.topMargin = dp(2); root.addView(serverUrlInput, serverParams);
+
         tokenInput = new EditText(this); tokenInput.setHint("可选：7bu Token（仅本机加密保存）"); tokenInput.setSingleLine(); tokenInput.setTextSize(14); tokenInput.setInputType(0x81); tokenInput.setText(loadToken()); tokenInput.setOnFocusChangeListener((view, focused) -> { if (!focused) saveToken(); });
         LinearLayout.LayoutParams tokenParams = new LinearLayout.LayoutParams(-1, dp(48)); tokenParams.topMargin = dp(10); root.addView(tokenInput, tokenParams);
 
@@ -115,6 +122,7 @@ public class MainActivity extends Activity {
         if (sending) return;
         String code = codeInput.getText().toString().trim();
         if (!code.matches("\\d{6}")) { status.setText("请输入六位数字配对码"); return; }
+        if (!saveServerUrl()) { status.setText("请输入有效的服务器 URL（http:// 或 https://）"); return; }
         saveCode();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST); return; }
         boolean saveLocal = saveLocalSwitch.isChecked();
@@ -147,6 +155,7 @@ public class MainActivity extends Activity {
         if (sending) return;
         String code = codeInput.getText().toString().trim();
         if (!code.matches("\\d{6}")) { status.setText("请输入六位数字配对码"); return; }
+        if (!saveServerUrl()) { status.setText("请输入有效的服务器 URL（http:// 或 https://）"); return; }
         deleteCapturedPhotoAfterSend = false;
         saveCode();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
@@ -183,6 +192,13 @@ public class MainActivity extends Activity {
         final boolean deleteAfterSend = request == CAMERA_REQUEST && deleteCapturedPhotoAfterSend;
         final String code = codeInput.getText().toString().trim();
         final String token = loadToken();
+        if (!saveServerUrl()) {
+            cleanupPhoto(selectedUri, deleteAfterSend);
+            photoUri = null;
+            status.setText("请输入有效的服务器 URL（http:// 或 https://）");
+            return;
+        }
+        final String serverUrl = loadServerUrl();
         setSending(true);
         worker.execute(() -> {
             Bitmap thumbnail = null;
@@ -192,7 +208,7 @@ public class MainActivity extends Activity {
                 BitmapFactory.Options previewOptions = new BitmapFactory.Options();
                 previewOptions.inSampleSize = 4;
                 thumbnail = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, previewOptions);
-                String hostedStatus = upload(bytes, code, token);
+                String hostedStatus = upload(bytes, code, token, serverUrl);
                 final Bitmap readyPreview = thumbnail;
                 thumbnail = null;
                 runOnUiThread(() -> {
@@ -231,7 +247,7 @@ public class MainActivity extends Activity {
     private void setSending(boolean value) {
         sending = value;
         cameraButton.setEnabled(!value); galleryButton.setEnabled(!value);
-        codeInput.setEnabled(!value); tokenInput.setEnabled(!value); saveLocalSwitch.setEnabled(!value);
+        codeInput.setEnabled(!value); serverUrlInput.setEnabled(!value); tokenInput.setEnabled(!value); saveLocalSwitch.setEnabled(!value);
     }
 
     private String timestamp() { return new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()); }
@@ -263,8 +279,8 @@ public class MainActivity extends Activity {
         } finally { source.recycle(); }
     }
 
-    private String upload(byte[] bytes, String code, String token) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(API_BASE + "/api/room/" + code + "/image").openConnection();
+    private String upload(byte[] bytes, String code, String token, String serverUrl) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(serverUrl + "/api/room/" + code + "/image").openConnection();
         activeConnection = connection;
         try {
             if (destroyed || Thread.currentThread().isInterrupted()) throw new Exception("发送已取消");
@@ -304,6 +320,33 @@ public class MainActivity extends Activity {
     }
 
     private String loadToken() { try { String encrypted = preferences.getString("sevenbu_token", ""); String iv = preferences.getString("sevenbu_token_iv", ""); if (encrypted.isEmpty() || iv.isEmpty()) return ""; Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, getTokenKey(), new GCMParameterSpec(128, Base64.getDecoder().decode(iv))); return new String(cipher.doFinal(Base64.getDecoder().decode(encrypted)), "UTF-8"); } catch (Exception ignored) { return ""; } }
+
+    private String loadServerUrl() {
+        String saved = normalizedServerUrl(preferences.getString(SERVER_URL_KEY, DEFAULT_API_BASE));
+        return saved == null ? DEFAULT_API_BASE : saved;
+    }
+
+    private boolean saveServerUrl() {
+        String normalized = normalizedServerUrl(serverUrlInput == null ? "" : serverUrlInput.getText().toString());
+        if (normalized == null) return false;
+        serverUrlInput.setText(normalized);
+        preferences.edit().putString(SERVER_URL_KEY, normalized).apply();
+        return true;
+    }
+
+    private String normalizedServerUrl(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) return null;
+        try {
+            URL parsed = new URL(value);
+            String protocol = parsed.getProtocol();
+            if (!("http".equalsIgnoreCase(protocol) || "https".equalsIgnoreCase(protocol)) || parsed.getHost() == null || parsed.getHost().isEmpty() || parsed.getUserInfo() != null || parsed.getQuery() != null || parsed.getRef() != null) return null;
+            while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
+            return value;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
     private SecretKey getTokenKey() throws Exception { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); String alias = "pocket_clipboard_sevenbu"; if (!store.containsAlias(alias)) { KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"); generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build()); generator.generateKey(); } return (SecretKey) store.getKey(alias, null); }
 

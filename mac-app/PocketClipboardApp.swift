@@ -2,22 +2,20 @@ import Cocoa
 import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let origin = "https://pocket.emptydust.com"
+    private static let defaultOrigin = "https://pocket.emptydust.com"
+    private static let serverOriginKey = "server_origin"
     var code = ""
     var currentStatus = "正在创建配对码…"
     var latestHostedUrl: String?
     private var latestHostedStatus: String?
-    private var statusItem: NSStatusItem!
     private var window: NSWindow?
-    private lazy var receiver = RelayClient(origin: origin)
+    private var receiver: RelayClient!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "PC"
-        statusItem.menu = makeMenu()
         NSApp.mainMenu = makeApplicationMenu()
         requestNotificationPermission()
+        receiver = RelayClient(origin: configuredServerOrigin())
         configureReceiver()
         createSession()
         enableLaunchAtLogin()
@@ -30,33 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) { receiver.stop() }
 
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-        let codeItem = NSMenuItem(title: "配对码：生成中…", action: nil, keyEquivalent: "")
-        codeItem.tag = 1; menu.addItem(codeItem)
-        let statusItem = NSMenuItem(title: currentStatus, action: nil, keyEquivalent: "")
-        statusItem.tag = 2; menu.addItem(statusItem)
-        menu.addItem(.separator())
-        let openItem = NSMenuItem(title: "打开接收窗口", action: #selector(showWindow), keyEquivalent: "o")
-        openItem.target = self; menu.addItem(openItem)
-        let newItem = NSMenuItem(title: "刷新配对码", action: #selector(refreshCode), keyEquivalent: "n")
-        newItem.target = self; menu.addItem(newItem)
-        let copyLinkItem = NSMenuItem(title: "复制最近图床链接", action: #selector(copyHostedURL), keyEquivalent: "l")
-        copyLinkItem.target = self; menu.addItem(copyLinkItem)
-        menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
-        quitItem.target = self; menu.addItem(quitItem)
-        return menu
-    }
-
     private func makeApplicationMenu() -> NSMenu {
         let mainMenu = NSMenu()
         let appMenuItem = NSMenuItem()
+        appMenuItem.title = "Pocket Clipboard"
         let appMenu = NSMenu()
+        let settingsItem = NSMenuItem(title: "配置服务器 URL…", action: #selector(showServerSettings), keyEquivalent: ",")
+        settingsItem.target = self; appMenu.addItem(settingsItem)
         let refreshItem = NSMenuItem(title: "刷新配对码", action: #selector(refreshCode), keyEquivalent: "n")
         refreshItem.target = self; appMenu.addItem(refreshItem)
         let openItem = NSMenuItem(title: "打开接收窗口", action: #selector(showWindow), keyEquivalent: "o")
         openItem.target = self; appMenu.addItem(openItem)
+        let copyLinkItem = NSMenuItem(title: "复制最近图床链接", action: #selector(copyHostedURL), keyEquivalent: "l")
+        copyLinkItem.target = self; appMenu.addItem(copyLinkItem)
         appMenu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 Pocket Clipboard", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self; appMenu.addItem(quitItem)
@@ -65,11 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return mainMenu
     }
 
-    private func updateMenu() {
+    private func refreshWindow() {
         (window?.contentView as? ReceiverView)?.refresh()
-        guard let items = statusItem.menu?.items else { return }
-        items.first(where: { $0.tag == 1 })?.title = code.isEmpty ? "配对码：生成中…" : "配对码：\(code)"
-        items.first(where: { $0.tag == 2 })?.title = currentStatus
     }
 
     @objc private func showWindow() {
@@ -84,20 +65,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func refreshCode() { createSession() }
+    @objc private func showServerSettings() {
+        let field = NSTextField(string: configuredServerOrigin())
+        field.placeholderString = "https://pocket.emptydust.com"
+        field.alignment = .left
+        field.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
+
+        while true {
+            let alert = NSAlert()
+            alert.messageText = "配置服务器 URL"
+            alert.informativeText = "服务器 URL 将同时用于创建配对码和接收图片。"
+            alert.accessoryView = field
+            alert.addButton(withTitle: "保存")
+            alert.addButton(withTitle: "取消")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard let origin = normalizedServerOrigin(field.stringValue) else {
+                let error = NSAlert()
+                error.messageText = "服务器 URL 无效"
+                error.informativeText = "请输入带 http:// 或 https:// 的服务器地址，且不要包含查询参数。"
+                error.addButton(withTitle: "返回修改")
+                error.runModal()
+                continue
+            }
+            UserDefaults.standard.set(origin, forKey: Self.serverOriginKey)
+            receiver.stop()
+            receiver = RelayClient(origin: origin)
+            configureReceiver()
+            currentStatus = "正在连接服务器…"
+            createSession()
+            refreshWindow()
+            return
+        }
+    }
+
     @objc func copyHostedURL() {
-        guard let latestHostedUrl else { currentStatus = "还没有可复制的图床链接"; updateMenu(); return }
+        guard let latestHostedUrl else { currentStatus = "还没有可复制的图床链接"; refreshWindow(); return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(latestHostedUrl, forType: .string)
-        currentStatus = "已复制图床链接"; updateMenu()
+        currentStatus = "已复制图床链接"; refreshWindow()
     }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    private func configuredServerOrigin() -> String {
+        guard let saved = UserDefaults.standard.string(forKey: Self.serverOriginKey), let normalized = normalizedServerOrigin(saved) else { return Self.defaultOrigin }
+        return normalized
+    }
+
+    private func normalizedServerOrigin(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let url = URL(string: value), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil, url.user == nil, url.query == nil, url.fragment == nil else { return nil }
+        var normalized = value
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        return normalized
+    }
 
     private func configureReceiver() {
         receiver.onSession = { [weak self] code in
             guard let self else { return }
-            self.code = code; self.updateMenu(); self.showWindow()
+            self.code = code; self.refreshWindow(); self.showWindow()
         }
         receiver.onStatus = { [weak self] status in
-            self?.currentStatus = status; self?.updateMenu()
+            self?.currentStatus = status; self?.refreshWindow()
         }
         receiver.onImage = { [weak self] image, png in
             guard let self else { return false }
@@ -106,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard pasteboard.setData(png, forType: .png) else { return false }
             self.latestHostedUrl = image.hostedUrl
             self.latestHostedStatus = image.hostedStatus
-            self.currentStatus = self.statusText(for: image); self.updateMenu()
+            self.currentStatus = self.statusText(for: image); self.refreshWindow()
             self.sendNotification(size: image.size)
             return true
         }
@@ -114,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, image.hostedStatus != self.latestHostedStatus || image.hostedUrl != self.latestHostedUrl else { return }
             self.latestHostedStatus = image.hostedStatus
             self.latestHostedUrl = image.hostedUrl
-            self.currentStatus = self.statusText(for: image); self.updateMenu()
+            self.currentStatus = self.statusText(for: image); self.refreshWindow()
         }
     }
 
@@ -138,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
             guard granted, error == nil else {
-                DispatchQueue.main.async { self?.currentStatus = "等待手机发送（通知未授权）"; self?.updateMenu() }
+                DispatchQueue.main.async { self?.currentStatus = "等待手机发送（通知未授权）"; self?.refreshWindow() }
                 return
             }
             self?.sendTestNotification()

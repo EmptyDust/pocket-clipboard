@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <link rel="icon" href="data:,"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>接口文档 | Pocket Clipboard</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+<header class="topbar"><a class="brand" href="./">Pocket Clipboard</a><nav><a href="./">返回首页</a><a href="downloads/pocket-clipboard-api.md">下载 Markdown</a></nav></header>
+<main>
+  <section class="hero"><p class="eyebrow">API REFERENCE</p><h1>配对、上传、接收。</h1><p class="lede">接口服务地址为 <code>https://pocket.emptydust.com</code>。两个原生应用使用同一组 HTTP 接口，也可以在客户端配置自定义服务器 URL。</p></section>
+  <section class="section"><div class="section-heading"><p class="eyebrow">ENDPOINTS</p><h2>接口</h2></div><div class="feature-grid">
+    <article><span class="number">POST</span><h3><code>/api/session</code></h3><p>创建接收房间。返回 <code>{"code":"123456"}</code>，配对码为六位数字。</p></article>
+    <article><span class="number">POST</span><h3><code>/api/room/{code}/image</code></h3><p>上传图片。请求体为图片二进制，设置 <code>Content-Type: image/jpeg</code> 等图片类型。最大 8 MB。</p></article>
+    <article><span class="number">GET</span><h3><code>/api/room/{code}/latest</code></h3><p>获取最新图片。返回 <code>image</code> 对象，包含 <code>mime</code>、<code>data</code>、<code>size</code> 和 <code>at</code>。</p></article>
+  </div><div class="feature-grid">
+    <article><span class="number">GET</span><h3><code>/api/room/{code}/latest?meta=1</code></h3><p>只返回最新图片的元数据，不返回 Base64 图片内容。支持 ETag / If-None-Match；无变化返回 304。客户端仅在出现新图片时下载完整内容。</p></article>
+    <article><span class="number">GET</span><h3><code>/api/room/{code}/events</code></h3><p>建立 Server-Sent Events 连接，带心跳与连接容量限制。新图片上传或归档状态变化时发送 <code>event: image</code> 事件，macOS 客户端优先使用它实时接收。</p></article>
+    <article><span class="number">LIFETIME</span><h3>内存房间</h3><p>图片只保存在服务进程内存中；房间超过 30 分钟没有活动且没有客户端连接时自动清理。</p></article>
+  </div></section>
+  <section class="section"><div class="section-heading"><p class="eyebrow">EXAMPLE</p><h2>上传示例</h2></div><pre><code>curl -X POST \
+  -H 'Content-Type: image/jpeg' \
+  --data-binary @photo.jpg \
+  https://pocket.emptydust.com/api/room/123456/image</code></pre></section>
+</main>
+<footer><span>Pocket Clipboard</span><a href="./">返回首页</a></footer>
+</body></html>

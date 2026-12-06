@@ -5,3 +5,5 @@ android-app/app/build/
 mac-app/Pocket Clipboard.app/
 mac-app/build/
 .DS_Store
+
+public/downloads/

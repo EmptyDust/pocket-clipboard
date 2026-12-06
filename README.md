@@ -7,6 +7,8 @@ Pocket Clipboard lets an Android phone send a photo to a macOS computer. The mac
 - Six-digit pairing code with refresh support.
 - Android camera and gallery selection.
 - Pairing code and 7bu token cached locally; the token is encrypted with Android Keystore.
+- Custom relay server URL can be configured on both Android and macOS clients.
+- On macOS, choose `配置服务器 URL…` from the application menu; changing it creates a new pairing session.
 - macOS automatic clipboard copy, notification, launch at login, and image-host link copy.
 - Server-side fan-out: computer delivery is independent from 7bu archive success.
 
@@ -16,6 +18,8 @@ Pocket Clipboard lets an Android phone send a photo to a macOS computer. The mac
 - `mac-app/`: native macOS receiver.
 - `server.mjs`: lightweight relay API.
 - `docs/api.md`: relay API and 7bu integration details.
+- `public/`: download website; release packages are generated into `public/downloads/`.
+- `scripts/package-release.py`: generate client archives and SHA-256 checksums after building both clients.
 - `pocket-clipboard.service`: systemd unit example.
 
 ## Build
@@ -23,6 +27,8 @@ Pocket Clipboard lets an Android phone send a photo to a macOS computer. The mac
 Build Android with Android Studio or `android-app/gradlew assembleDebug` after setting the local Android SDK path. Build macOS with `cd mac-app && ./build.sh`.
 
 Application packages are published in the [Releases](../../releases) section rather than committed to the source tree.
+
+To package a release, build Android with `cd android-app && ./gradlew assembleDebug`, build macOS with `cd mac-app && ./build.sh "$PWD/build/Pocket Clipboard.app"`, then run `npm run package:release` at the repository root. Outputs appear in `dist/` and `public/downloads/`.
 
 ## Security
 
